@@ -1,13 +1,23 @@
-import { Component, signal, computed } from '@angular/core';
+import { Component, signal, computed, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { CommonModule } from '@angular/common';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { catchError, of } from 'rxjs';
 
 interface Message {
   id: number;
   text: string;
   isUser: boolean;
   timestamp: Date;
+}
+
+interface ApiRequest {
+  message: string;
+}
+
+interface ApiResponse {
+  response: string;
 }
 
 @Component({
@@ -17,6 +27,9 @@ interface Message {
   styleUrl: './app.css'
 })
 export class App {
+  private http = inject(HttpClient);
+  private readonly apiUrl = 'http://127.0.0.1:8000/api/chat';
+  
   protected readonly title = signal('WNBA Chat Assistant');
   protected readonly messages = signal<Message[]>([
     {
@@ -34,7 +47,7 @@ export class App {
 
   sendMessage() {
     const input = this.userInput().trim();
-    if (!input) return;
+    if (!input || this.isTyping()) return;
 
     // Add user message
     const userMessage: Message = {
@@ -48,50 +61,81 @@ export class App {
     this.userInput.set('');
     this.isTyping.set(true);
 
-    // Simulate bot response (replace with actual API call)
-    setTimeout(() => {
-      const botResponse: Message = {
-        id: this.messageIdCounter++,
-        text: this.generateBotResponse(input),
-        isUser: false,
-        timestamp: new Date()
-      };
-      
-      this.messages.update(messages => [...messages, botResponse]);
-      this.isTyping.set(false);
-      
-      // Scroll to bottom
-      setTimeout(() => {
-        const chatContainer = document.querySelector('.chat-messages');
-        if (chatContainer) {
-          chatContainer.scrollTop = chatContainer.scrollHeight;
-        }
-      }, 100);
-    }, 1000 + Math.random() * 1000); // Random delay between 1-2 seconds
+    // Call Django API
+    this.callChatApi(input);
   }
 
-  private generateBotResponse(userMessage: string): string {
-    const lowerMessage = userMessage.toLowerCase();
+  private callChatApi(message: string) {
+    const request: ApiRequest = { message };
     
-    if (lowerMessage.includes('hello') || lowerMessage.includes('hi')) {
-      return 'Hi there! What would you like to know about the WNBA today?';
-    } else if (lowerMessage.includes('team') || lowerMessage.includes('teams')) {
-      return 'The WNBA has 12 amazing teams! Which team are you interested in learning about? I can tell you about their roster, recent performance, or upcoming games.';
-    } else if (lowerMessage.includes('player') || lowerMessage.includes('stats')) {
-      return 'There are so many talented players in the WNBA! Are you looking for information about a specific player\'s stats, or would you like me to highlight some standout performers this season?';
-    } else if (lowerMessage.includes('game') || lowerMessage.includes('schedule')) {
-      return 'I can help you find information about upcoming games, recent results, or team schedules. What specific game information are you looking for?';
-    } else if (lowerMessage.includes('championship') || lowerMessage.includes('finals')) {
-      return 'The WNBA Finals are always exciting! Are you interested in this year\'s championship race or historical finals information?';
-    } else {
-      return 'That\'s a great question! I\'m here to help with WNBA information. You can ask me about teams, players, games, stats, or anything else related to the WNBA.';
-    }
+    this.http.post<ApiResponse>(this.apiUrl, request)
+      .pipe(
+        catchError((error: HttpErrorResponse) => {
+          console.error('API Error:', error);
+          console.error('Error status:', error.status);
+          console.error('Error message:', error.message);
+          console.error('Error details:', error.error);
+          
+          let errorMessage = 'Sorry, I\'m having trouble connecting right now. Please try again.';
+          
+          if (error.status === 0) {
+            errorMessage = 'CORS error: The server is running but blocking cross-origin requests. Please configure CORS in your Django backend or use a proxy.';
+          } else if (error.status >= 500) {
+            errorMessage = 'The server encountered an error. Please try again later.';
+          } else if (error.status === 404) {
+            errorMessage = 'The chat service endpoint was not found. Check if /api/chat exists.';
+          } else if (error.status >= 400 && error.status < 500) {
+            errorMessage = `Client error (${error.status}): ${error.error?.message || error.message}`;
+          }
+          
+          return of({ response: errorMessage });
+        })
+      )
+      .subscribe({
+        next: (response) => {
+          const botMessage: Message = {
+            id: this.messageIdCounter++,
+            text: response.response || 'I received your message but couldn\'t generate a response.',
+            isUser: false,
+            timestamp: new Date()
+          };
+          
+          this.messages.update(messages => [...messages, botMessage]);
+          this.isTyping.set(false);
+          
+          // Scroll to bottom
+          this.scrollToBottom();
+        },
+        error: (error) => {
+          console.error('Subscription error:', error);
+          const errorMessage: Message = {
+            id: this.messageIdCounter++,
+            text: 'An unexpected error occurred. Please try again.',
+            isUser: false,
+            timestamp: new Date()
+          };
+          
+          this.messages.update(messages => [...messages, errorMessage]);
+          this.isTyping.set(false);
+        }
+      });
+  }
+
+  private scrollToBottom() {
+    setTimeout(() => {
+      const chatContainer = document.querySelector('.chat-messages');
+      if (chatContainer) {
+        chatContainer.scrollTop = chatContainer.scrollHeight;
+      }
+    }, 100);
   }
 
   onKeyPress(event: KeyboardEvent) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      this.sendMessage();
+      if (!this.isTyping()) {
+        this.sendMessage();
+      }
     }
   }
 
